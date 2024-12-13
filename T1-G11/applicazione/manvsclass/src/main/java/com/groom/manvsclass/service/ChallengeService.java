@@ -2,10 +2,13 @@ package com.groom.manvsclass.service;
 
 import com.groom.manvsclass.model.Challenge;
 import com.groom.manvsclass.model.Team;
+import com.groom.manvsclass.model.VictoryCondition;
 import com.groom.manvsclass.model.VictoryConditionType;
 import com.groom.manvsclass.model.repository.ChallengeRepository;
 import com.groom.manvsclass.model.repository.ChallengeSearchImpl;
 import com.groom.manvsclass.service.JwtService;
+import com.groom.manvsclass.service.VictoryConditionChecker;
+import com.groom.manvsclass.service.VictoryConditionCheckerHandler;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
@@ -37,26 +40,34 @@ public class ChallengeService {
      @Autowired
     private RestTemplate restTemplate; // Per effettuare chiamate HTTP
 
-    /**
+    @Autowired
+    private VictoryConditionCheckerHandler victoryConditionCheckerHandler;
+
+        /**
      * Crea una nuova challenge.
      */
     public ResponseEntity<Challenge> createChallenge(Challenge challenge, String jwt) {
+        // Verifica l'autenticità del JWT
         if (!jwtService.isJwtValid(jwt)) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(null);
         }
-    
+
+        // Controlla se la challenge esiste già
         if (challengeRepository.existsById(challenge.getChallengeName())) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(null); // La challenge esiste già
         }
-    
-        // Aggiungi il tipo di condizione di vittoria e la condizione
-        if (challenge.getVictoryConditionType() == null || challenge.getVictoryCondition() == null) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null); // Parametri mancanti
+
+        // Verifica che l'oggetto VictoryCondition sia valido
+        VictoryCondition victoryCondition = challenge.getVictoryCondition();
+        if (victoryCondition == null || victoryCondition.getType() == null || victoryCondition.getValue() == null) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null); // Parametri mancanti o incompleti
         }
-    
+
+        // Aggiunge la challenge al database
         searchRepository.addChallenge(challenge);
         return ResponseEntity.status(HttpStatus.CREATED).body(challenge);
     }
+
 
     /**
      * Recupera una challenge tramite il nome.
@@ -118,17 +129,14 @@ public class ChallengeService {
         }
     }
 
-     /**
-     * Recupera le partite associate a un giocatore specifico.
-     */
-    public ResponseEntity<?> getPlayerGames(int playerId, String jwt) {
+    public ResponseEntity<List<Map<String, Object>>> getPlayerGames(int playerId, String jwt) {
         try {
             // Prepara l'entity con l'header JWT
             HttpEntity<Void> entity = jwtService.createJwtRequestEntity(jwt);
-
+    
             // Costruisce l'URL per la richiesta REST
             String url = "http://t4-g18-app-1:3000/games/player/" + playerId;
-
+    
             // Esegue la chiamata REST
             ResponseEntity<List<Map<String, Object>>> response = restTemplate.exchange(
                 url,
@@ -136,94 +144,53 @@ public class ChallengeService {
                 entity,
                 new ParameterizedTypeReference<List<Map<String, Object>>>() {}
             );
-
+    
             // Restituisce i dati se la chiamata ha successo
             if (response.getStatusCode().is2xxSuccessful()) {
                 return ResponseEntity.ok(response.getBody());
             } else {
-                return ResponseEntity.status(response.getStatusCode()).body("Error retrieving games from T4");
+                return ResponseEntity.status(response.getStatusCode()).body(null);
             }
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("Error connecting to T4: " + e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(null);
         }
     }
+    
 
     /**
- * Verifica il completamento della challenge.
- */
-public boolean isChallengeCompleted(Challenge challenge, int playerId, String jwt) {
-    LocalDateTime challengeStartDate = LocalDateTime.parse(challenge.getStartDate(), DateTimeFormatter.ISO_DATE_TIME);
-    LocalDateTime challengeEndDate = LocalDateTime.parse(challenge.getEndDate(), DateTimeFormatter.ISO_DATE_TIME);
-    String victoryCondition = challenge.getVictoryCondition();
-    VictoryConditionType type = challenge.getVictoryConditionType();
+     * Verifica il completamento della challenge.
+     */
+    public boolean isChallengeCompleted(Challenge challenge, int playerId, String jwt) {
+        return victoryConditionCheckerHandler.isChallengeCompleted(challenge, playerId, jwt);
+    }
+    
 
-    try {
-        // Recupera le partite giocate dal giocatore
-        ResponseEntity<List<Map<String, Object>>> response = (ResponseEntity<List<Map<String, Object>>>) getPlayerGames(playerId, jwt);
-        
-        if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
-            List<Map<String, Object>> games = response.getBody();
 
-            // Filtra le partite per l'arco temporale della challenge
-            List<Map<String, Object>> gamesInRange = games.stream()
-                .filter(game -> {
-                    String startedAtStr = (String) game.get("startedAt");
-                    if (startedAtStr != null) {
-                        LocalDateTime startedAt = LocalDateTime.parse(startedAtStr, DateTimeFormatter.ISO_DATE_TIME);
-                        return !startedAt.isBefore(challengeStartDate) && !startedAt.isAfter(challengeEndDate);
-                    }
-                    return false;
-                })
-                .collect(Collectors.toList());
 
-            // **MODIFICA: Validazione della Victory Condition**
-            if (type == VictoryConditionType.GAMES_PLAYED) {
-                try {
-                    int requiredGames = Integer.parseInt(victoryCondition); // Validazione del numero
-                    return gamesInRange.size() >= requiredGames;
-                } catch (NumberFormatException e) {
-                    throw new IllegalArgumentException("La victoryCondition deve essere un numero valido.");
-                }
-
-                
+    //funzione di lista challenge:
+    public ResponseEntity<String> getAllChallengesAsHtml(String jwt) {
+            // Controlla se il JWT è valido
+            if (!jwtService.isJwtValid(jwt)) {
+                return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Accesso non autorizzato");
             }
-
-            // **MODIFICA: Gestione di tipi non supportati**
-            throw new UnsupportedOperationException("Tipo di condizione non supportato: " + type);
+        
+            // Recupera tutti i Challenge dal repository
+            List<Challenge> challenges = challengeRepository.findAll();
+        
+            // Genera il contenuto HTML per il corpo della tabella
+            StringBuilder htmlBuilder = new StringBuilder();
+            for (Challenge challenge : challenges) {
+                htmlBuilder.append("<tr>")
+                    .append("<td>").append(challenge.getChallengeName()).append("</td>")
+                    .append("<td>").append(challenge.getDescription()).append("</td>")
+                    .append("<td>").append(challenge.getTeamId()).append("</td>")
+                    .append("<td>").append(challenge.getStartDate()).append("</td>")
+                    .append("<td>").append(challenge.getEndDate()).append("</td>")
+                    .append("<td>").append(challenge.getVictoryCondition()).append("</td>")
+                    .append("</tr>");
+            }
+            return ResponseEntity.ok(htmlBuilder.toString());
         }
-    } catch (Exception e) {
-        // **MODIFICA: Migliore gestione degli errori**
-        System.err.println("Errore durante la verifica della challenge: " + e.getMessage());
-        e.printStackTrace();
-    }
-    return false;
-}
-
-
-//funzione di lista challenge:
- public ResponseEntity<String> getAllChallengesAsHtml(String jwt) {
-        // Controlla se il JWT è valido
-        if (!jwtService.isJwtValid(jwt)) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Accesso non autorizzato");
-        }
-    
-        // Recupera tutti i Challenge dal repository
-        List<Challenge> challenges = challengeRepository.findAll();
-    
-        // Genera il contenuto HTML per il corpo della tabella
-        StringBuilder htmlBuilder = new StringBuilder();
-        for (Challenge challenge : challenges) {
-            htmlBuilder.append("<tr>")
-                .append("<td>").append(challenge.getChallengeName()).append("</td>")
-                .append("<td>").append(challenge.getDescription()).append("</td>")
-                .append("<td>").append(challenge.getTeamId()).append("</td>")
-                .append("<td>").append(challenge.getStartDate()).append("</td>")
-                .append("<td>").append(challenge.getEndDate()).append("</td>")
-                .append("<td>").append(challenge.getVictoryCondition()).append("</td>")
-                .append("</tr>");
-        }
-        return ResponseEntity.ok(htmlBuilder.toString());
-    }
 
 
 

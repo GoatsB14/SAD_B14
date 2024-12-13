@@ -8,8 +8,11 @@ import org.bson.conversions.Bson;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.convert.MongoConverter;
 import org.springframework.stereotype.Component;
-import com.groom.manvsclass.model.VictoryConditionType;
+
+
 import com.groom.manvsclass.model.Challenge;
+import com.groom.manvsclass.model.VictoryCondition;
+import com.groom.manvsclass.model.VictoryConditionType;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
@@ -36,8 +39,17 @@ public class ChallengeSearchImpl {
         }
 
         Challenge challenge = converter.read(Challenge.class, result);
-        challenge.setVictoryConditionType(VictoryConditionType.valueOf(result.getString("victoryConditionType")));
-        challenge.setVictoryCondition(result.getString("victoryCondition"));
+
+        // Leggi e assegna l'oggetto VictoryCondition
+        Document victoryConditionDoc = result.get("victoryCondition", Document.class);
+        if (victoryConditionDoc != null) {
+            VictoryCondition victoryCondition = new VictoryCondition(
+                VictoryConditionType.valueOf(victoryConditionDoc.getString("type")),
+                victoryConditionDoc.getString("value")
+            );
+            challenge.setVictoryCondition(victoryCondition);
+        }
+
         return challenge;
     }
 
@@ -50,8 +62,17 @@ public class ChallengeSearchImpl {
 
         collection.find(filter).forEach(doc -> {
             Challenge challenge = converter.read(Challenge.class, doc);
-            challenge.setVictoryConditionType(VictoryConditionType.valueOf(doc.getString("victoryConditionType")));
-            challenge.setVictoryCondition(doc.getString("victoryCondition"));
+
+            // Leggi e assegna l'oggetto VictoryCondition
+            Document victoryConditionDoc = doc.get("victoryCondition", Document.class);
+            if (victoryConditionDoc != null) {
+                VictoryCondition victoryCondition = new VictoryCondition(
+                    VictoryConditionType.valueOf(victoryConditionDoc.getString("type")),
+                    victoryConditionDoc.getString("value")
+                );
+                challenge.setVictoryCondition(victoryCondition);
+            }
+
             challenges.add(challenge);
         });
         return challenges;
@@ -61,6 +82,15 @@ public class ChallengeSearchImpl {
         MongoDatabase database = client.getDatabase("manvsclass");
         MongoCollection<Document> collection = database.getCollection("Challenge");
 
+        // Converti l'oggetto VictoryCondition in un documento MongoDB
+        VictoryCondition victoryCondition = challenge.getVictoryCondition();
+        Document victoryConditionDoc = null;
+        if (victoryCondition != null) {
+            victoryConditionDoc = new Document()
+                .append("type", victoryCondition.getType().toString())
+                .append("value", victoryCondition.getValue());
+        }
+
         Document challengeDoc = new Document()
             .append("challengeName", challenge.getChallengeName())
             .append("description", challenge.getDescription())
@@ -69,8 +99,7 @@ public class ChallengeSearchImpl {
             .append("startDate", challenge.getStartDate())
             .append("endDate", challenge.getEndDate())
             .append("status", challenge.getStatus())
-            .append("victoryConditionType", challenge.getVictoryConditionType().toString())
-            .append("victoryCondition", challenge.getVictoryCondition());
+            .append("victoryCondition", victoryConditionDoc); // Aggiungi il documento VictoryCondition
 
         collection.insertOne(challengeDoc);
     }
